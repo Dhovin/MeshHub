@@ -262,10 +262,13 @@ class MeshwarsBot:
         # 1. Resolve channel index
         try:
             self.channel_idx = await self.api.request_channel(self.channel)
-            logger.info(f"[{self.name}] MeshWars channel '{self.channel}' mapped to index {self.channel_idx}")
+            if self.channel_idx is None:
+                logger.error(f"[{self.name}] Could not resolve channel '{self.channel}' on node.")
+            else:
+                logger.info(f"[{self.name}] MeshWars channel '{self.channel}' mapped to index {self.channel_idx}")
         except Exception as e:
             logger.error(f"[{self.name}] Failed to request channel '{self.channel}': {e}")
-            self.channel_idx = 0
+            self.channel_idx = None
             
         # 2. Subscribe to incoming messages (for silent participant tracking)
         self.unsubscribe_msg = self.api.subscribe("message", self._on_message)
@@ -487,6 +490,9 @@ class MeshwarsBot:
             logger.info(f"[{self.name}] Silently recorded MeshWars participant: {sender} (total: {len(self.checkins)})")
 
     async def _send_broadcast(self, text):
+        if self.channel_idx is None:
+            logger.error(f"[{self.name}] Cannot broadcast: channel '{self.channel}' is not resolved on node.")
+            return
         res = await self.api.bot.connection_manager.execute(["chan", str(self.channel_idx), text])
         logger.debug(f"[{self.name}] Broadcast message response: {res}")
 

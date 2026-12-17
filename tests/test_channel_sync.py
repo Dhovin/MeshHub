@@ -455,5 +455,165 @@ class TestStartupChannelSync(unittest.TestCase):
         self.assertEqual(wbot.channel_names.get("alerts"), "#wx")
         self.assertIn("#wx", wbot.channels)
 
+    def test_sync_channels_verifies_existing_and_added_channels(self):
+        with patch.object(MeshHub, 'load_and_validate_config'), \
+             patch.object(MeshHub, 'setup_logging'):
+            bot = MeshHub()
+            bot.connection_manager.isConnected = True
+            bot.connection_manager.mc = MagicMock()
+            bot.config = {
+                "modules": {
+                    "net_bot": {"enabled": True, "channel": "#net"},
+                    "weather_bot": {"enabled": True, "channels": {"alerts": "#wx", "weather": "#wx"}},
+                    "template": {"enabled": True, "logChannel": 0}
+                }
+            }
+            bot.module_manager.modules = {"net_bot": MagicMock(), "weather_bot": MagicMock()}
+            bot.module_manager.module_channels = {"net_bot": {"#net"}, "weather_bot": {"#wx"}}
+
+            node_channels = [
+                {"channel_idx": 0, "channel_name": "primary"},
+                {"channel_idx": 1, "channel_name": "#net"},
+                {"channel_idx": 2, "channel_name": ""}
+            ]
+
+            async def mock_execute(cmd):
+                if cmd == "channels":
+                    return [dict(c) for c in node_channels]
+                if isinstance(cmd, list) and cmd[0] == "set_channel":
+                    idx = int(cmd[1])
+                    for c in node_channels:
+                        if c["channel_idx"] == idx:
+                            c["channel_name"] = cmd[2]
+                    return {"ok": True}
+                return {"ok": True}
+
+            bot.connection_manager.execute = AsyncMock(side_effect=mock_execute)
+            report = self.loop.run_until_complete(bot.sync_channels())
+
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["missing"], [])
+            self.assertIn({"channel": "#net", "channel_idx": 1}, report["verified"])
+            self.assertIn({"channel": "#wx", "channel_idx": 2}, report["verified"])
+            # Pre-existing channel slot must also be registered in module_channels
+            self.assertIn(1, bot.module_manager.module_channels["net_bot"])
+            self.assertIn(2, bot.module_manager.module_channels["weather_bot"])
+            # mc.channels cache should be updated
+            self.assertEqual(bot.connection_manager.mc.channels[2]["channel_name"], "#wx")
+
+    def test_sync_channels_retries_and_reports_missing_channel(self):
+        with patch.object(MeshHub, 'load_and_validate_config'), \
+             patch.object(MeshHub, 'setup_logging'):
+            bot = MeshHub()
+            bot.connection_manager.isConnected = True
+            bot.connection_manager.mc = MagicMock()
+            bot.config = {
+                "modules": {
+                    "weather_bot": {"enabled": True, "channels": {"alerts": "#wx", "weather": "#wx"}}
+                }
+            }
+            bot.module_manager.modules = {"weather_bot": MagicMock()}
+            bot.module_manager.module_channels = {"weather_bot": {"#wx"}}
+
+            node_channels = [
+                {"channel_idx": 0, "channel_name": "primary"},
+                {"channel_idx": 1, "channel_name": ""}
+            ]
+
+            set_calls = []
+            async def mock_execute(cmd):
+                if cmd == "channels":
+                    # Simulate node failing to persist #wx
+                    return [dict(c) for c in node_channels]
+                if isinstance(cmd, list) and cmd[0] == "set_channel":
+                    set_calls.append(cmd)
+                    return {"ok": True}
+                return {"ok": True}
+
+            bot.connection_manager.execute = AsyncMock(side_effect=mock_execute)
+            report = self.loop.run_until_complete(bot.sync_channels())
+
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["missing"], ["#wx"])
+            # Should have attempted initial add plus one verification retry
+            self.assertEqual(len(set_calls), 2)
+
+    def test_get_monitored_channels_excludes_log_channel(self):
+        with patch.object(MeshHub, 'load_and_validate_config'), \
+             patch.object(MeshHub, 'setup_logging'):
+            bot = MeshHub()
+            bot.connection_manager.mc = MagicMock()
+            bot.connection_manager.mc.channels = [
+                {"channel_idx": 0, "channel_name": "primary"},
+                {"channel_idx": 1, "channel_name": "#wx"},
+                {"channel_idx": 2, "channel_name": "#other"}
+            ]
+            bot.config = {
+                "modules": {
+                    "weather_bot": {"enabled": True, "channels": {"alerts": "#wx", "weather": "#wx"}},
+                    "template": {"enabled": True, "logChannel": 0}
+                }
+            }
+            monitored = bot.get_monitored_channels()
+            self.assertIn("#wx", monitored)
+            self.assertNotIn(0, monitored)
+            self.assertTrue(bot.is_monitored_channel("#wx"))
+            self.assertTrue(bot.is_monitored_channel(1))
+            self.assertFalse(bot.is_monitored_channel(0))
+            self.assertFalse(bot.is_monitored_channel(2))
+            self.assertFalse(bot.is_monitored_channel("#other"))
+
+    def test_reconnect_resyncs_channels_only_after_startup(self):
+        with patch.object(MeshHub, 'load_and_validate_config'), \
+             patch.object(MeshHub, 'setup_logging'):
+            bot = MeshHub()
+            bot.sync_channels = AsyncMock(return_value={"ok": True, "verified": [], "missing": [], "added": [], "removed": []})
+
+            # Before startup sync completes, _on_connect_resync must be a no-op
+            self.loop.run_until_complete(bot._on_connect_resync({"name": "Node"}))
+            bot.sync_channels.assert_not_called()
+
+            # After startup sync completes, _on_connect_resync must re-verify channels
+            bot._startup_sync_complete = True
+            self.loop.run_until_complete(bot._on_connect_resync({"name": "Node"}))
+            bot.sync_channels.assert_called_once()
+
+    def test_sync_channels_includes_help_channels(self):
+        with patch.object(MeshHub, 'load_and_validate_config'), \
+             patch.object(MeshHub, 'setup_logging'):
+            bot = MeshHub()
+            bot.connection_manager.isConnected = True
+            bot.connection_manager.mc = MagicMock()
+            bot.config = {
+                "core": {"helpChannels": ["#bot"]},
+                "modules": {
+                    "weather_bot": {"enabled": True, "channels": {"alerts": "#wx", "weather": "#wx"}},
+                },
+            }
+
+            node_channels = [
+                {"channel_idx": 0, "channel_name": "primary"},
+                {"channel_idx": 1, "channel_name": "#wx"},
+                {"channel_idx": 2, "channel_name": ""},
+            ]
+
+            async def mock_execute(cmd):
+                if cmd == "channels":
+                    return [dict(c) for c in node_channels]
+                if isinstance(cmd, list) and cmd[0] == "set_channel":
+                    idx = int(cmd[1])
+                    for c in node_channels:
+                        if c["channel_idx"] == idx:
+                            c["channel_name"] = cmd[2]
+                    return {"ok": True}
+                return {"ok": True}
+
+            bot.connection_manager.execute = AsyncMock(side_effect=mock_execute)
+            report = self.loop.run_until_complete(bot.sync_channels())
+
+            self.assertTrue(report["ok"])
+            self.assertIn({"channel": "#bot", "channel_idx": 2}, report["verified"])
+            self.assertIn({"channel": "#wx", "channel_idx": 1}, report["verified"])
+
 if __name__ == '__main__':
     unittest.main()

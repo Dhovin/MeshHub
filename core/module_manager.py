@@ -103,32 +103,32 @@ class ModuleAPI:
     async def request_channel(self, channel_name):
         """
         Request a channel by name. If it does not exist on the node,
-        automatically add/create it. Returns the channel index.
+        automatically add/create it. Returns the channel index, or None on failure.
         """
-        if not channel_name:
-            return 0
-            
         # If it's already an integer index
         if isinstance(channel_name, int):
             self.declare_channels(channel_name)
             return channel_name
-        if isinstance(channel_name, str) and channel_name.isdigit():
-            idx = int(channel_name)
+        if isinstance(channel_name, str) and channel_name.strip().isdigit():
+            idx = int(channel_name.strip())
             self.declare_channels(idx)
             return idx
-            
+
+        if not channel_name:
+            return None
+
         self.declare_channels(channel_name)
 
         # Ensure connection
         if not self.bot.connection_manager.isConnected or not self.bot.connection_manager.mc:
-            logger.warning(f"Device not connected. Cannot request channel '{channel_name}'. Returning default index 0.")
-            return 0
+            logger.warning(f"Device not connected. Cannot request channel '{channel_name}'.")
+            return None
             
         # 1. Fetch channel list
         channels = await self.bot.connection_manager.execute("channels")
         if not isinstance(channels, list):
             logger.error(f"Failed to fetch channels list: {channels}")
-            return 0
+            return None
             
         # 2. Check if the channel already exists
         clean_target = str(channel_name).strip().lower().lstrip("#")
@@ -156,7 +156,7 @@ class ModuleAPI:
         res = await self.bot.connection_manager.execute(["set_channel", str(empty_idx), channel_name])
         if isinstance(res, dict) and "error" in res:
             logger.error(f"Failed to create channel '{channel_name}': {res['error']}")
-            return 0
+            return None
             
         logger.info(f"Successfully added channel '{channel_name}' at index {empty_idx}")
         self.declare_channels(empty_idx)
@@ -182,11 +182,30 @@ class ModuleAPI:
 
     async def matches_channel(self, channel, target_channel_name):
         """Verify if the given channel index or name matches the target channel name."""
-        if target_channel_name is None:
+        if target_channel_name is None or channel is None:
+            return False
+
+        # Handle numeric target channel indices directly
+        if isinstance(target_channel_name, int) or (isinstance(target_channel_name, str) and target_channel_name.strip().isdigit()):
+            target_idx = int(target_channel_name)
+            if isinstance(channel, int):
+                return channel == target_idx
+            if isinstance(channel, str) and channel.strip().isdigit():
+                return int(channel.strip()) == target_idx
+            channels_cache = None
+            if self.bot.connection_manager and self.bot.connection_manager.mc:
+                channels_cache = getattr(self.bot.connection_manager.mc, 'channels', None)
+            if isinstance(channels_cache, list):
+                clean_channel = str(channel).strip().lower().lstrip('#')
+                for ch in channels_cache:
+                    if ch and ch.get("channel_idx") == target_idx:
+                        ch_name = str(ch.get("channel_name", "")).strip().lower().lstrip('#')
+                        if ch_name and ch_name == clean_channel:
+                            return True
             return False
 
         # Fast-path 1: If incoming channel is a string, compare normalized names directly
-        if isinstance(channel, str) and not channel.isdigit():
+        if isinstance(channel, str) and not channel.strip().isdigit():
             clean_target = str(target_channel_name).strip().lower().lstrip('#')
             clean_channel = channel.strip().lower().lstrip('#')
             return clean_channel == clean_target
@@ -194,7 +213,7 @@ class ModuleAPI:
         # Fast-path 2: If we have cached channels on connection_manager.mc, match in-memory
         if self.bot.connection_manager and self.bot.connection_manager.mc:
             channels_cache = getattr(self.bot.connection_manager.mc, 'channels', None)
-            if channels_cache and isinstance(channels_cache, list):
+            if isinstance(channels_cache, list) and len(channels_cache) > 0:
                 clean_target = str(target_channel_name).strip().lower().lstrip('#')
                 for ch in channels_cache:
                     if ch:
@@ -203,17 +222,18 @@ class ModuleAPI:
                             idx = ch.get("channel_idx", 0)
                             if isinstance(channel, int) and channel == idx:
                                 return True
-                            if isinstance(channel, str) and channel.isdigit() and int(channel) == idx:
+                            if isinstance(channel, str) and channel.strip().isdigit() and int(channel.strip()) == idx:
                                 return True
+                return False
 
-        # Fallback to request_channel
+        # Fallback to request_channel only when channels cache is unavailable
         idx = await self.request_channel(target_channel_name)
         if idx is None:
             return False
         if isinstance(channel, int) and channel == idx:
             return True
         if isinstance(channel, str):
-            if channel.isdigit() and int(channel) == idx:
+            if channel.strip().isdigit() and int(channel.strip()) == idx:
                 return True
             clean_target = str(target_channel_name).strip().lower().lstrip('#')
             clean_channel = channel.strip().lower().lstrip('#')
@@ -267,6 +287,15 @@ class ModuleManager:
         
         self.user_limiter = PerUserRateLimiter(user_sec)
         self.channel_limiter = ChannelRateLimiter(chan_limits)
+
+    def is_enabled(self, module_name: str) -> bool:
+        if module_name in self.modules:
+            return True
+        if not self.modules:
+            cfg = (getattr(self.bot, "config", {}) or {}).get("modules", {}).get(module_name)
+            if isinstance(cfg, dict):
+                return bool(cfg.get("enabled", False))
+        return False
 
     async def load_modules(self, modules_dir):
         """

@@ -126,6 +126,8 @@
             <tr><td>Radio Hardware</td><td id="diagModel">MeshCore Radio</td></tr>
             <tr><td>Timezone</td><td id="diagTz">UTC</td></tr>
             <tr><td>Airtime Transmissions</td><td id="diagTx">0</td></tr>
+            <tr><td>Channel Sync</td><td id="diagChanSync">Pending</td></tr>
+            <tr><td>Monitored Channels</td><td id="diagChannels">None</td></tr>
           </tbody>
         </table>
       </div>
@@ -233,6 +235,26 @@
         }
         if (data.telemetry && data.telemetry.battery !== undefined) {
           document.getElementById('statBattery').innerText = data.telemetry.battery + '%';
+        }
+        const chanSyncEl = document.getElementById('diagChanSync');
+        const chanListEl = document.getElementById('diagChannels');
+        if (chanSyncEl) {
+          if (data.channel_sync) {
+            const verified = Array.isArray(data.channel_sync.verified) ? data.channel_sync.verified : [];
+            const missing = Array.isArray(data.channel_sync.missing) ? data.channel_sync.missing : [];
+            if (data.channel_sync.ok && missing.length === 0) {
+              const slots = verified.map(v => `${v.channel} (#${v.channel_idx})`).join(', ');
+              chanSyncEl.innerText = slots ? `Verified (${slots})` : 'Verified';
+            } else {
+              chanSyncEl.innerText = `Missing: ${missing.join(', ')}`;
+            }
+          } else {
+            chanSyncEl.innerText = 'Pending';
+          }
+        }
+        if (chanListEl) {
+          const mon = Array.isArray(data.monitored_channels) ? data.monitored_channels : [];
+          chanListEl.innerText = mon.length ? mon.join(', ') : 'None';
         }
       } catch (e) {
         document.getElementById('statusDot').className = 'status-dot';

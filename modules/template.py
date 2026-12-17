@@ -73,6 +73,9 @@ class Template:
         sender = data.get("sender", "unknown")
         text = data.get("text", "")
         channel = data.get("channel")
+        if self.api and hasattr(self.api, "is_self") and self.api.is_self(sender):
+            return
+
         if channel is None:
             logger.info(f"[{self.name}] Received direct message from {sender}: {text}")
         else:
@@ -80,12 +83,38 @@ class Template:
         
         # Example of responding using api.send if prefix matches or ping
         if text.strip().lower() == "ping":
+            if channel is not None:
+                configured = []
+                if "channel" in self.config and self.config["channel"] is not None:
+                    configured.append(self.config["channel"])
+                if "channels" in self.config and self.config["channels"] is not None:
+                    ch_val = self.config["channels"]
+                    if isinstance(ch_val, (list, set, tuple)):
+                        configured.extend([c for c in ch_val if c is not None])
+                    elif isinstance(ch_val, dict):
+                        configured.extend([c for c in ch_val.values() if c is not None])
+                    else:
+                        configured.append(ch_val)
+                if not configured:
+                    return
+                asyncio.create_task(self._handle_channel_ping(sender, channel, configured))
+                return
+
             prefix = self.config.get("messagePrefix", "[MeshHub]")
             reply = f"{prefix} pong"
             logger.info(f"[{self.name}] Ping received. Replying with: {reply}")
             
             # Send message back in the background since event handlers must not block
             asyncio.create_task(self._send_reply(sender, reply))
+
+    async def _handle_channel_ping(self, sender, channel, configured):
+        for ch_name in configured:
+            if await self.api.matches_channel(channel, ch_name):
+                prefix = self.config.get("messagePrefix", "[MeshHub]")
+                reply = f"{prefix} pong"
+                logger.info(f"[{self.name}] Ping received on monitored channel {channel}. Replying with: {reply}")
+                await self._send_reply(sender, reply)
+                return
 
     async def _send_reply(self, recipient, text):
         # Format command to send message

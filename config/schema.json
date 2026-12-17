@@ -97,6 +97,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "helpChannels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

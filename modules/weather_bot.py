@@ -189,6 +189,141 @@ def get_emoji_for_forecast(forecast_text):
         return '☁️'
     return '⛅'
 
+def get_wind_emoji(top_speed):
+    if top_speed < 5:
+        return "🌬️"
+    if top_speed <= 20:
+        return "💨"
+    return "🌪️"
+
+def degrees_to_compass16(degrees):
+    directions = [
+        'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
+        'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'
+    ]
+    index = round(float(degrees) / 22.5) % 16
+    return directions[index]
+
+def extract_precip_chance(period):
+    if not isinstance(period, dict):
+        return None
+    pop = period.get("probabilityOfPrecipitation")
+    val = pop.get("value") if isinstance(pop, dict) else pop
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return max(0, min(100, int(round(float(val)))))
+    except (ValueError, TypeError):
+        return None
+
+def convert_speed_to_mph(value, unit_code=None):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = float(value)
+    except (ValueError, TypeError):
+        return None
+    u = str(unit_code or "").lower()
+    if "km_h" in u or "km/h" in u or "kph" in u:
+        v *= 0.621371
+    elif "m_s" in u or "m/s" in u:
+        v *= 2.23694
+    elif "kt" in u or "knot" in u:
+        v *= 1.15078
+    return int(round(v))
+
+def convert_temp_to_f(value, unit_code=None):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = float(value)
+    except (ValueError, TypeError):
+        return None
+    u = str(unit_code or "").lower()
+    if "degc" in u or u.endswith(":c") or u == "c":
+        v = (v * 9.0 / 5.0) + 32.0
+    return int(round(v))
+
+def format_wind_info(wind_speed, wind_direction):
+    speed_raw = str(wind_speed or "").strip()
+    dir_str = str(wind_direction or "").strip()
+    matches = re.findall(r'\d+', speed_raw)
+    if matches:
+        nums = [int(n) for n in matches]
+        top_speed = max(nums)
+        emoji = get_wind_emoji(top_speed)
+        compact_speed = f"{nums[0]}-{nums[-1]}mph" if len(nums) >= 2 else f"{nums[0]}mph"
+        return f"{emoji}{dir_str} {compact_speed}" if dir_str else f"{emoji}{compact_speed}"
+    if speed_raw.lower() == "calm":
+        return "🌬️Calm"
+    return ""
+
+def format_current_conditions(zipcode, station_id, obs_props, hourly_period=None, wind_only=False):
+    obs = obs_props if isinstance(obs_props, dict) else {}
+    hourly = hourly_period if isinstance(hourly_period, dict) else {}
+
+    temp_obj = obs.get("temperature")
+    temp_f = convert_temp_to_f(temp_obj.get("value"), temp_obj.get("unitCode")) if isinstance(temp_obj, dict) else None
+    if temp_f is None and hourly.get("temperature") is not None:
+        temp_f = convert_temp_to_f(hourly.get("temperature"), hourly.get("temperatureUnit"))
+
+    rh = None
+    rh_obj = obs.get("relativeHumidity")
+    if isinstance(rh_obj, dict) and rh_obj.get("value") is not None:
+        try:
+            rh = int(round(float(rh_obj["value"])))
+        except (ValueError, TypeError):
+            rh = None
+    if rh is None and isinstance(hourly.get("relativeHumidity"), dict) and hourly["relativeHumidity"].get("value") is not None:
+        try:
+            rh = int(round(float(hourly["relativeHumidity"]["value"])))
+        except (ValueError, TypeError):
+            rh = None
+
+    desc = obs.get("textDescription") or hourly.get("shortForecast") or ""
+
+    wind_obj = obs.get("windSpeed")
+    wind_mph = convert_speed_to_mph(wind_obj.get("value"), wind_obj.get("unitCode")) if isinstance(wind_obj, dict) else None
+    gust_obj = obs.get("windGust")
+    gust_mph = convert_speed_to_mph(gust_obj.get("value"), gust_obj.get("unitCode")) if isinstance(gust_obj, dict) else None
+    dir_obj = obs.get("windDirection")
+    wind_deg = dir_obj.get("value") if isinstance(dir_obj, dict) else None
+    wind_dir = ""
+    if wind_deg is not None and not isinstance(wind_deg, bool):
+        try:
+            wind_dir = degrees_to_compass16(wind_deg)
+        except (ValueError, TypeError):
+            wind_dir = ""
+
+    if wind_mph is not None:
+        top_mph = max(wind_mph, gust_mph) if gust_mph is not None else wind_mph
+        w_emoji = get_wind_emoji(top_mph)
+        dir_prefix = f"{wind_dir} " if wind_dir else ""
+        gust_suffix = f" (G{gust_mph})" if (gust_mph is not None and gust_mph > wind_mph) else ""
+        wind_str = f"{w_emoji}{dir_prefix}{wind_mph}mph{gust_suffix}"
+    elif hourly.get("windSpeed"):
+        wind_str = format_wind_info(hourly.get("windSpeed"), wind_dir or hourly.get("windDirection", ""))
+    else:
+        wind_str = ""
+
+    loc_label = f"{zipcode} ({station_id})" if station_id else f"{zipcode}"
+    if wind_only:
+        return f"Wind {loc_label}: {wind_str}" if wind_str else f"Wind {loc_label}: Unavailable"
+
+    parts = []
+    if desc:
+        parts.append(get_emoji_for_forecast(desc))
+    if temp_f is not None:
+        parts.append(f"{temp_f}°F")
+    if rh is not None:
+        parts.append(f"RH:{rh}%")
+    if wind_str:
+        parts.append(wind_str)
+
+    if not parts:
+        return f"Now {loc_label}: Unavailable"
+    return f"Now {loc_label}: {' '.join(parts)}"
+
 def format_compressed_forecast(zipcode, periods):
     groups = {}
     for p in periods:
@@ -231,9 +366,17 @@ def format_compressed_forecast(zipcode, periods):
 
         parts = []
         if group["daytime"]:
-            parts.append(f"hi: {group['daytime'].get('temperature', 0)}")
+            parts.append(f"H:{group['daytime'].get('temperature', 0)}")
         if group["nighttime"]:
-            parts.append(f"low: {group['nighttime'].get('temperature', 0)}")
+            parts.append(f"L:{group['nighttime'].get('temperature', 0)}")
+        pops = [p for p in (extract_precip_chance(group["daytime"]), extract_precip_chance(group["nighttime"])) if p is not None]
+        if pops:
+            max_pop = max(pops)
+            if max_pop >= 20:
+                parts.append(f"💧{max_pop}%")
+        wind_str = format_wind_info(rep_period.get("windSpeed", ""), rep_period.get("windDirection", "")) if rep_period else ""
+        if wind_str:
+            parts.append(wind_str)
 
         lines.append(f"{label}: {emoji} {' '.join(parts)}")
 
@@ -294,9 +437,13 @@ def split_string_to_byte_chunks(text, max_bytes):
         if match_sentence:
             split_idx = len(match_sentence.group(1))
         else:
-            match_space = re.search(r'^(.*)\s', candidate, re.DOTALL)
-            if match_space:
-                split_idx = len(match_space.group(1))
+            match_newline = re.search(r'^(.*)\n', candidate, re.DOTALL)
+            if match_newline:
+                split_idx = len(match_newline.group(1))
+            else:
+                match_space = re.search(r'^(.*)\s', candidate, re.DOTALL)
+                if match_space:
+                    split_idx = len(match_space.group(1))
                 
         if split_idx > 0:
             final_chunk = remaining[:split_idx]
@@ -660,12 +807,22 @@ class WeatherBot:
             
         asyncio.create_task(self._handle_message_async(sender, text, channel))
 
+    async def _is_monitored_channel(self, channel) -> bool:
+        if channel is None:
+            return False
+        for ch_name in self.channel_names.values():
+            if ch_name and await self.api.matches_channel(channel, ch_name):
+                return True
+        return False
+
     async def _handle_message_async(self, sender, text, channel):
         # Strip sender prefixes (e.g., "Dhovin: 76246" -> "76246")
         clean_text = re.sub(r'^[A-Za-z0-9_.-]+:\s+', '', text).strip()
         lower_text = clean_text.lower()
         
         is_dm = (channel is None)
+        if not is_dm and not await self._is_monitored_channel(channel):
+            return
         
         # Version / Info commands
         if lower_text in ("version", "info"):
@@ -677,6 +834,7 @@ class WeatherBot:
             menu_text = (
                 "WeatherBot Menu:\n"
                 "- Enter a 5-digit ZIP code (e.g. 76246) to get a 3-day forecast.\n"
+                "- Send '!now [ZIP]' or '!wind [ZIP]' for live conditions.\n"
                 "- Send 'subscribe [ZIP]' to receive daily morning forecasts.\n"
                 "- Send 'unsubscribe' or 'unsub' to cancel daily forecasts.\n"
                 "- Send 'help' or 'menu' to show this message."
@@ -727,6 +885,23 @@ class WeatherBot:
             else:
                 await self._reply(sender, channel, "You do not have an active subscription.")
             return
+
+        # 1.5. Live current conditions (!now [ZIP], !wind [ZIP])
+        live_match = re.match(r'^[!/#]?(now|wind)(?:\s+(\d{5}))?$', clean_text, re.IGNORECASE)
+        if live_match:
+            mode = live_match.group(1).lower()
+            target_zip = live_match.group(2) or self.zip_code
+            try:
+                live_text = await self.get_live_conditions(target_zip, wind_only=(mode == "wind"))
+                chunks = split_string_to_byte_chunks(live_text, 130)
+                for idx, chunk in enumerate(chunks):
+                    await self._reply(sender, channel, chunk)
+                    if idx < len(chunks) - 1:
+                        await asyncio.sleep(5)
+            except Exception as e:
+                logger.error(f"Error handling {mode} query for ZIP {target_zip}: {e}", exc_info=True)
+                await self._reply(sender, channel, f"Error retrieving live conditions for ZIP {target_zip}.")
+            return
             
         # 2. Interactive weather requests
         zipcode = None
@@ -739,21 +914,6 @@ class WeatherBot:
                 
         if not zipcode:
             return
-            
-        # If we are on channel, ensure it matches weather channel index or aliases
-        if not is_dm:
-            is_weather_channel = False
-            for ch_name in self.channel_names.values():
-                if ch_name and await self.api.matches_channel(channel, ch_name):
-                    is_weather_channel = True
-                    break
-            if not is_weather_channel:
-                for alias in ("#wx", "#weather", "wx", "weather"):
-                    if await self.api.matches_channel(channel, alias):
-                        is_weather_channel = True
-                        break
-            if not is_weather_channel:
-                return
                 
         logger.info(f"[{self.name}] Processing weather request for ZIP: {zipcode}")
         try:
@@ -790,14 +950,29 @@ class WeatherBot:
             await self._reply(sender, channel, f"Error retrieving weather for ZIP {zipcode}. Try again later.")
 
     async def _reply(self, sender, channel, text):
-        weather_channel_name = self.channel_names.get("weather", "weather")
-        is_weather_channel = await self.api.matches_channel(channel, weather_channel_name)
-                
-        if is_weather_channel:
-            idx = await self._get_channel_idx(weather_channel_name)
-            await self.api.bot.connection_manager.execute(["chan", str(idx), text])
-        else:
+        if channel is None:
             await self.api.bot.connection_manager.execute(["msg", sender, text])
+            return
+
+        target_name = None
+        weather_channel_name = self.channel_names.get("weather")
+        if weather_channel_name and await self.api.matches_channel(channel, weather_channel_name):
+            target_name = weather_channel_name
+        else:
+            for ch_name in self.channel_names.values():
+                if ch_name and await self.api.matches_channel(channel, ch_name):
+                    target_name = ch_name
+                    break
+
+        if not target_name:
+            logger.warning(f"[{self.name}] Ignoring reply for unmonitored channel '{channel}'.")
+            return
+
+        idx = await self._get_channel_idx(target_name)
+        if idx is None:
+            logger.warning(f"[{self.name}] Could not resolve channel '{target_name}' for reply.")
+            return
+        await self.api.bot.connection_manager.execute(["chan", str(idx), text])
 
     async def _get_channel_idx(self, channel_arg):
         if not self.api:
@@ -1149,7 +1324,11 @@ class WeatherBot:
             await self.api.bot.connection_manager.execute(["msg", sender, synopsis_msg])
             await asyncio.sleep(5)
             # Send 3-day forecast DM
-            await self.api.bot.connection_manager.execute(["msg", sender, forecast_text])
+            chunks = split_string_to_byte_chunks(forecast_text, 130)
+            for idx, chunk in enumerate(chunks):
+                await self.api.bot.connection_manager.execute(["msg", sender, chunk])
+                if idx < len(chunks) - 1:
+                    await asyncio.sleep(5)
             logger.info(f"[{self.name}] Subscriber forecast successfully sent to {sub['displayName']}")
         except Exception as e:
             logger.error(f"[{self.name}] Failed to dispatch subscriber forecast to {sender}: {e}")
@@ -1179,3 +1358,55 @@ class WeatherBot:
         except Exception as e:
             logger.error(f"[{self.name}] getWeather failed: {e}")
             return f"Weather Forecast Unavailable: {e}"
+
+    async def get_live_conditions(self, zipcode, wind_only=False):
+        if (
+            zipcode == self.zip_code
+            and self.my_position
+            and self.my_position.get("lat") is not None
+            and self.my_position.get("lon") is not None
+        ):
+            lat, lon = self.my_position["lat"], self.my_position["lon"]
+        else:
+            res = await resolve_zip(zipcode, self.user_agent)
+            if not res:
+                return f"Error: Could not resolve ZIP code {zipcode}."
+            lat, lon = res["lat"], res["lon"]
+
+        points_data = await fetch_nws(f"https://api.weather.gov/points/{lat},{lon}", self.user_agent)
+        if not points_data:
+            return f"Error: NWS metadata not resolved for {zipcode}."
+
+        props = points_data.get("properties", {})
+        stations_url = props.get("observationStations")
+        hourly_url = props.get("forecastHourly")
+
+        station_id = ""
+        obs_props = None
+        if stations_url:
+            stations_data = await fetch_nws(stations_url, self.user_agent)
+            features = stations_data.get("features", []) if isinstance(stations_data, dict) else []
+            if features:
+                station_id = features[0].get("properties", {}).get("stationIdentifier", "")
+                if station_id:
+                    obs_data = await fetch_nws(
+                        f"https://api.weather.gov/stations/{station_id}/observations/latest",
+                        self.user_agent,
+                    )
+                    if isinstance(obs_data, dict):
+                        obs_props = obs_data.get("properties")
+
+        hourly_period = None
+        need_hourly = not isinstance(obs_props, dict)
+        if not need_hourly:
+            has_wind = isinstance(obs_props.get("windSpeed"), dict) and obs_props["windSpeed"].get("value") is not None
+            has_temp = isinstance(obs_props.get("temperature"), dict) and obs_props["temperature"].get("value") is not None
+            need_hourly = (not has_wind) or (not wind_only and not has_temp)
+
+        if need_hourly and hourly_url:
+            hourly_data = await fetch_nws(hourly_url, self.user_agent)
+            h_periods = hourly_data.get("properties", {}).get("periods", []) if isinstance(hourly_data, dict) else []
+            if h_periods:
+                hourly_period = h_periods[0]
+
+        return format_current_conditions(zipcode, station_id, obs_props, hourly_period, wind_only=wind_only)

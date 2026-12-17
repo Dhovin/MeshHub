@@ -146,6 +146,15 @@ class WebViewer:
         telemetry = state.get("telemetry", {})
         
         tx_stats = cm.tx_limiter.get_stats() if (cm and getattr(cm, "tx_limiter", None)) else {}
+
+        monitored_channels = []
+        if hasattr(self.api.bot, "get_monitored_channels") and callable(self.api.bot.get_monitored_channels):
+            raw_monitored = self.api.bot.get_monitored_channels()
+            if isinstance(raw_monitored, (set, list, tuple)):
+                monitored_channels = sorted(str(c) for c in raw_monitored)
+
+        raw_sync = getattr(self.api.bot, "last_channel_sync", None)
+        channel_sync = raw_sync if isinstance(raw_sync, dict) else None
         
         data = {
             "name": "MeshHub",
@@ -154,7 +163,9 @@ class WebViewer:
             "self_info": self_info,
             "telemetry": telemetry,
             "timezone": getattr(self.api.bot, "timezone", "UTC"),
-            "rate_limits": { "tx": tx_stats }
+            "rate_limits": { "tx": tx_stats },
+            "monitored_channels": monitored_channels,
+            "channel_sync": channel_sync,
         }
         return web.json_response(data)
 

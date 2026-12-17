@@ -111,6 +111,17 @@ class TestWebViewerModule(unittest.TestCase):
                         data = await resp.json()
                         self.assertEqual(data["name"], "MeshHub")
                         self.assertTrue(data["connected"])
+                        self.assertIn("monitored_channels", data)
+                        self.assertIn("channel_sync", data)
+
+                    # 2b. GET /api/status with populated channel sync state
+                    self.bot.get_monitored_channels = MagicMock(return_value={"#wx", "#net"})
+                    self.bot.last_channel_sync = {"ok": True, "verified": [{"channel": "#wx", "channel_idx": 1}], "missing": []}
+                    async with session.get(f"http://127.0.0.1:{test_port}/api/status") as resp:
+                        self.assertEqual(resp.status, 200)
+                        data = await resp.json()
+                        self.assertEqual(data["monitored_channels"], ["#net", "#wx"])
+                        self.assertTrue(data["channel_sync"]["ok"])
 
                     # 3. GET /api/contacts
                     async with session.get(f"http://127.0.0.1:{test_port}/api/contacts") as resp:
