@@ -321,9 +321,13 @@ class NetBot:
         if self.keyword.lower() not in text.lower():
             return
             
-        # Unique user deduplication
-        if sender in self.checkins:
-            logger.debug(f"[{self.name}] User '{sender}' already checked in. Ignoring subsequent message.")
+        # Unique user deduplication (case-insensitive)
+        if any(u.lower() == sender.lower() for u in self.checkins):
+            count = len(self.checkins)
+            user_str = "user" if count == 1 else "users"
+            reply = f"{sender}, you have already checked in! ({count} {user_str} checked in)"
+            logger.debug(f"[{self.name}] User '{sender}' already checked in. Replying with notice.")
+            await self._send_broadcast(reply)
             return
             
         self.checkins.append(sender)

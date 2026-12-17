@@ -257,7 +257,7 @@ class TestMeshwarsBotModule(unittest.TestCase):
         finally:
             self._cleanup_loop(loop)
 
-    def test_message_during_net_records_participant_silently_without_reply(self):
+    def test_message_during_net_without_checkin_does_not_add_to_roster(self):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
@@ -274,11 +274,8 @@ class TestMeshwarsBotModule(unittest.TestCase):
                 self.module._on_message(msg_data)
                 await asyncio.sleep(0.01)
                 
-                # Verified participant was recorded silently
-                self.assertIn("NodeAlpha", self.module.checkins)
-                self.assertEqual(len(self.module.checkins), 1)
-                
-                # Regular chat messages must NOT trigger a broadcast reply over RF!
+                # Regular chat without !checkin must NOT add to roster or send reply
+                self.assertEqual(self.module.checkins, [])
                 self.conn_manager.execute.assert_not_called()
             loop.run_until_complete(run_test())
         finally:
@@ -326,12 +323,14 @@ class TestMeshwarsBotModule(unittest.TestCase):
                 await asyncio.sleep(0.01)
                 self.assertEqual(self.conn_manager.execute.call_count, 1)
                 
-                # Duplicate check-in from same node
+                # Duplicate check-in from same node sends already-checked-in notice
                 self.module._on_message({"sender": "NodeAlpha", "text": "!checkin again", "channel": 2})
                 await asyncio.sleep(0.01)
                 
-                # Should not broadcast a second ACK
-                self.assertEqual(self.conn_manager.execute.call_count, 1)
+                self.assertEqual(self.conn_manager.execute.call_count, 2)
+                self.conn_manager.execute.assert_called_with(
+                    ["chan", "2", "NodeAlpha, you have already checked in! (1 user checked in)"]
+                )
                 self.assertEqual(self.module.checkins, ["NodeAlpha"])
             loop.run_until_complete(run_test())
         finally:
@@ -346,21 +345,32 @@ class TestMeshwarsBotModule(unittest.TestCase):
             self.module.is_active = True
             
             async def run_test():
-                # Regular message first
+                # Regular message first does NOT add NodeAlpha to roster
                 self.module._on_message({"sender": "NodeAlpha", "text": "Regular message", "channel": 2})
                 await asyncio.sleep(0.01)
+                self.assertEqual(self.module.checkins, [])
                 self.assertEqual(self.conn_manager.execute.call_count, 0)
                 
-                # Subsequent !checkin from already recorded user should not spam ACK
+                # Explicit !checkin adds NodeAlpha (count 1)
                 self.module._on_message({"sender": "NodeAlpha", "text": "!checkin", "channel": 2})
                 await asyncio.sleep(0.01)
-                self.assertEqual(self.conn_manager.execute.call_count, 0)
+                self.assertEqual(self.conn_manager.execute.call_count, 1)
+                self.conn_manager.execute.assert_called_with(["chan", "2", "Welcome NodeAlpha, 1 user has checked in."])
                 
-                # Second user sends !checkin
+                # Second user sends !checkin (count 2)
                 self.module._on_message({"sender": "NodeBeta", "text": "!checkin", "channel": 2})
                 await asyncio.sleep(0.01)
-                self.assertEqual(self.conn_manager.execute.call_count, 1)
+                self.assertEqual(self.conn_manager.execute.call_count, 2)
                 self.conn_manager.execute.assert_called_with(["chan", "2", "Welcome NodeBeta, 2 users have checked in."])
+
+                # Duplicate !checkin from NodeAlpha sends already-checked-in notice and keeps count 2
+                self.module._on_message({"sender": "NodeAlpha", "text": "!checkin", "channel": 2})
+                await asyncio.sleep(0.01)
+                self.assertEqual(self.conn_manager.execute.call_count, 3)
+                self.conn_manager.execute.assert_called_with(
+                    ["chan", "2", "NodeAlpha, you have already checked in! (2 users checked in)"]
+                )
+                self.assertEqual(self.module.checkins, ["NodeAlpha", "NodeBeta"])
             loop.run_until_complete(run_test())
         finally:
             loop.close()

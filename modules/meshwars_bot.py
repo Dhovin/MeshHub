@@ -458,11 +458,16 @@ class MeshwarsBot:
             bool(self.checkin_keyword)
             and self.checkin_keyword.lower() in text.lower()
         )
+        if not is_explicit_checkin:
+            return
 
-        # Deduplicate participants
-        if sender in self.checkins:
-            if is_explicit_checkin:
-                logger.debug(f"[{self.name}] User '{sender}' already checked in. Ignoring duplicate {self.checkin_keyword}.")
+        # Deduplicate participants (case-insensitive)
+        if any(u.lower() == sender.lower() for u in self.checkins):
+            count = len(self.checkins)
+            user_str = "user" if count == 1 else "users"
+            reply = f"{sender}, you have already checked in! ({count} {user_str} checked in)"
+            logger.debug(f"[{self.name}] User '{sender}' already checked in. Replying with notice.")
+            await self._send_broadcast(reply)
             return
             
         # Record the participant

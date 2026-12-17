@@ -204,10 +204,11 @@ class TestNetBotModule(unittest.TestCase):
             async def run_test():
                 await self.module._handle_message_async("Alice", "#checkin again", 1)
                 
-                # Check checkins count remains 1
+                # Check checkins count remains 1 and already-checked-in notice is sent
                 self.assertEqual(len(self.module.checkins), 1)
-                # Check no new reply sent
-                self.conn_manager.execute.assert_not_called()
+                self.conn_manager.execute.assert_called_with(
+                    ["chan", "1", "Alice, you have already checked in! (1 user checked in)"]
+                )
             loop.run_until_complete(run_test())
         finally:
             loop.close()
