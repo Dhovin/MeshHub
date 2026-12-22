@@ -42,6 +42,7 @@
       "time": "19:00",
       "duration": 2,
       "keyword": "#checkin",
+      "inactive_checkin_template": "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h).",
       "state_file": "net_state.json"
     },
     "meshwars_bot": {
@@ -56,6 +57,7 @@
       "final_hour_message": "MeshWars Net Update: 1 hour remaining in tonight's net! {count} {user_str} checked in so far.",
       "closing_message": "The MeshWars net has concluded. Thank you for participating! {count} {user_str} checked in today.",
       "checkin_keyword": "!checkin",
+      "inactive_checkin_template": "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h).",
       "enable_hourly_message": true,
       "enable_reminders": true,
       "enable_mid_net_updates": true,

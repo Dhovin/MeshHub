@@ -4,6 +4,8 @@ import logging
 import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from core.command_dispatcher import MAX_LORA_MSG_LEN, clamp_lora_message
+from core.template_engine import format_template
 
 logger = logging.getLogger("MeshwarsBotModule")
 
@@ -27,6 +29,7 @@ class MeshwarsBot:
                 "closing_message": {"type": "string"},
                 "checkin_keyword": {"type": "string"},
                 "checkin_ack_template": {"type": "string"},
+                "inactive_checkin_template": {"type": "string"},
                 "enable_hourly_message": {"type": "boolean"},
                 "enable_reminders": {"type": "boolean"},
                 "enable_mid_net_updates": {"type": "boolean"},
@@ -61,6 +64,9 @@ class MeshwarsBot:
         )
         self.checkin_keyword = "!checkin"
         self.checkin_ack_template = "Welcome {sender}, {count} {user_str} {have_str} checked in."
+        self.inactive_checkin_template = (
+            "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h)."
+        )
         self.enable_hourly_message = True
         self.enable_reminders = True
         self.enable_mid_net_updates = True
@@ -241,6 +247,10 @@ class MeshwarsBot:
         self.closing_message = config.get("closing_message", self.closing_message)
         self.checkin_keyword = config.get("checkin_keyword", "!checkin")
         self.checkin_ack_template = config.get("checkin_ack_template", "Welcome {sender}, {count} {user_str} {have_str} checked in.")
+        self.inactive_checkin_template = (
+            config.get("inactive_checkin_template")
+            or "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h)."
+        )
         self.enable_hourly_message = config.get("enable_hourly_message", True)
         self.enable_reminders = config.get("enable_reminders", True)
         self.enable_mid_net_updates = config.get("enable_mid_net_updates", True)
@@ -428,10 +438,49 @@ class MeshwarsBot:
         except Exception as e:
             logger.error(f"[{self.name}] Failed to save state to {self.state_file_path}: {e}")
 
+    def _format_duration(self):
+        try:
+            dur_f = float(self.duration)
+            return str(int(dur_f)) if dur_f.is_integer() else f"{dur_f:g}"
+        except (ValueError, TypeError):
+            return str(self.duration)
+
+    def _format_timezone_abbr(self):
+        try:
+            tz = ZoneInfo(self.timezone)
+            return datetime.now(tz).tzname() or self.timezone
+        except Exception:
+            return "UTC"
+
+    def _format_time_12h(self):
+        raw = str(self.time or "18:00").strip()
+        parts = raw.split(":")
+        try:
+            hour = max(0, min(23, int(parts[0])))
+            minute = max(0, min(59, int(parts[1]) if len(parts) > 1 else 0))
+            suffix = "AM" if hour < 12 else "PM"
+            h12 = hour % 12 or 12
+            return f"{h12}:{minute:02d} {suffix}"
+        except (ValueError, TypeError):
+            return raw
+
+    def _build_inactive_reply(self, sender):
+        rendered = format_template(
+            self.inactive_checkin_template,
+            {
+                "sender": sender,
+                "channel": self.channel,
+                "day": self.day_of_week,
+                "time": self.time,
+                "time_12h": self._format_time_12h(),
+                "tz": self._format_timezone_abbr(),
+                "duration": self._format_duration(),
+                "keyword": self.checkin_keyword,
+            },
+        )
+        return clamp_lora_message(rendered, MAX_LORA_MSG_LEN)
+
     def _on_message(self, data):
-        if not self.is_active:
-            return
-            
         sender = data.get("sender", "unknown")
         channel = data.get("channel")
         text = data.get("text", "")
@@ -442,6 +491,10 @@ class MeshwarsBot:
             
         # Direct messages do not map to the target Net channel
         if channel is None:
+            return
+
+        # Fast synchronous pattern check: only proceed if checkin keyword is present
+        if not self.checkin_keyword or self.checkin_keyword.lower() not in text.lower():
             return
 
         try:
@@ -459,6 +512,16 @@ class MeshwarsBot:
             and self.checkin_keyword.lower() in text.lower()
         )
         if not is_explicit_checkin:
+            return
+
+        if not self.is_active:
+            if hasattr(self.api, "can_send_user") and not self.api.can_send_user(sender):
+                return
+            if hasattr(self.api, "record_user_send"):
+                self.api.record_user_send(sender)
+            reply = self._build_inactive_reply(sender)
+            logger.debug(f"[{self.name}] Off-hours check-in from '{sender}'. Replying with schedule.")
+            await self._send_broadcast(reply)
             return
 
         # Deduplicate participants (case-insensitive)

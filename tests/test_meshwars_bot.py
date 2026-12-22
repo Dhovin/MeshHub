@@ -129,6 +129,14 @@ class TestMeshwarsBotModule(unittest.TestCase):
                 )
                 self.assertLessEqual(len(ack), 136, f"checkin_ack with sender={callsign}, count={count} exceeds 136 chars: '{ack}'")
 
+        for callsign in test_callsigns:
+            inactive_reply = self.module._build_inactive_reply(callsign)
+            self.assertLessEqual(
+                len(inactive_reply.encode("utf-8")),
+                135,
+                f"inactive_checkin_template with sender={callsign} exceeds 135 bytes: '{inactive_reply}'",
+            )
+
     def test_cron_calculation_normal(self):
         # Saturday 18:00 -> Net at 18:00 (dow=6), 1pm reminder at 13:00 (dow=6), 30m prior at 17:30 (dow=6)
         net_cron, r1_cron, r2_cron = self.module._get_cron_expressions("Saturday", "18:00")
@@ -382,11 +390,73 @@ class TestMeshwarsBotModule(unittest.TestCase):
             self.module.init(self.api, self.config)
             self.module.is_active = False
             
-            self.module._on_message({"sender": "NodeAlpha", "text": "!checkin", "channel": 2})
+            # Regular non-keyword chat while inactive is ignored
+            self.module._on_message({"sender": "NodeAlpha", "text": "hello everyone", "channel": 2})
             loop.run_until_complete(asyncio.sleep(0.01))
             
             self.assertEqual(self.module.checkins, [])
             self.conn_manager.execute.assert_not_called()
+        finally:
+            loop.close()
+
+    def test_inactive_checkin_replies_with_schedule(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            self.module.init(self.api, self.config)
+            self.module.channel_idx = 2
+            self.module.is_active = False
+
+            async def run_test():
+                # 1. Valid off-hours !checkin replies with schedule and leaves roster empty
+                self.module._on_message({"sender": "NodeAlpha", "text": "!checkin", "channel": 2})
+                await asyncio.sleep(0.01)
+                self.assertEqual(self.module.checkins, [])
+                reply = self.conn_manager.execute.call_args[0][0][2]
+                self.assertIn("@[NodeAlpha]", reply)
+                self.assertIn("Saturday", reply)
+                self.assertIn("18:00", reply)
+                self.assertIn("(6h)", reply)
+                self.assertLessEqual(len(reply.encode("utf-8")), 135)
+
+                # 2. DM is ignored
+                self.conn_manager.execute.reset_mock()
+                self.module._on_message({"sender": "NodeBeta", "text": "!checkin", "channel": None})
+                await asyncio.sleep(0.01)
+                self.conn_manager.execute.assert_not_called()
+
+                # 3. Wrong channel is ignored
+                self.api.matches_channel = AsyncMock(return_value=False)
+                self.module._on_message({"sender": "NodeBeta", "text": "!checkin", "channel": 3})
+                await asyncio.sleep(0.01)
+                self.conn_manager.execute.assert_not_called()
+
+                # 4. Rate limit suppresses reply
+                self.api.matches_channel = AsyncMock(return_value=True)
+                self.api.can_send_user = MagicMock(return_value=False)
+                self.module._on_message({"sender": "NodeAlpha", "text": "!checkin", "channel": 2})
+                await asyncio.sleep(0.01)
+                self.conn_manager.execute.assert_not_called()
+
+                # 5. Custom template with {time_12h}
+                self.api.can_send_user = MagicMock(return_value=True)
+                custom_cfg = dict(self.config)
+                custom_cfg["inactive_checkin_template"] = (
+                    "@[{sender}] {channel} {keyword} opens {day} {time_12h} {tz} ({duration}h)."
+                )
+                self.module.init(self.api, custom_cfg)
+                self.module.channel_idx = 2
+                self.module.is_active = False
+                self.module._on_message({"sender": "NodeGamma", "text": "!CHECKIN", "channel": 2})
+                await asyncio.sleep(0.01)
+                reply_custom = self.conn_manager.execute.call_args[0][0][2]
+                self.assertEqual(
+                    reply_custom,
+                    "@[NodeGamma] #meshwars !checkin opens Saturday 6:00 PM UTC (6h).",
+                )
+                self.assertEqual(self.module.checkins, [])
+
+            loop.run_until_complete(run_test())
         finally:
             loop.close()
 

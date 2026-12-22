@@ -44,8 +44,9 @@ MeshHub/
 │   └── validator.py        # Zero-dependency JSON Schema validator
 ├── modules/
 │   ├── autoresponce.py     # Channel auto-reply with templating & rate limiting
+│   ├── meshwars_bot.py     # MeshWars net controller (counts !checkin, replies off-hours with schedule)
 │   ├── mqtt.py             # Multi-broker packet capture with Ed25519 tokens
-│   ├── net_bot.py          # Automated Ham/Mesh radio check-in net controller
+│   ├── net_bot.py          # Automated Ham/Mesh radio check-in net controller (replies off-hours with schedule)
 │   ├── template.py         # Blueprint template for custom modules
 │   ├── weather_bot.py      # NWS and Open-Meteo weather forecasts & alerts
 │   └── web_viewer.py       # Web Viewer dashboard & interactive topology graph

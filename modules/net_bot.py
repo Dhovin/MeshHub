@@ -4,6 +4,8 @@ import logging
 import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from core.command_dispatcher import MAX_LORA_MSG_LEN, clamp_lora_message
+from core.template_engine import format_template
 
 logger = logging.getLogger("NetBotModule")
 
@@ -21,6 +23,7 @@ class NetBot:
                 "time": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
                 "duration": {"type": "number", "minimum": 0.1},
                 "keyword": {"type": "string"},
+                "inactive_checkin_template": {"type": "string"},
                 "state_file": {"type": "string"},
                 "timezone": {"type": "string"}
             },
@@ -32,6 +35,9 @@ class NetBot:
         self.time = "19:00"
         self.duration = 2.0
         self.keyword = "#checkin"
+        self.inactive_checkin_template = (
+            "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h)."
+        )
         self.state_file = "net_state.json"
         self.timezone = "UTC"
         self.state_file_path = ""
@@ -140,6 +146,10 @@ class NetBot:
         except (ValueError, TypeError):
             self.duration = 2.0
         self.keyword = config.get("keyword", "#checkin")
+        self.inactive_checkin_template = (
+            config.get("inactive_checkin_template")
+            or "@[{sender}] No active net right now. {channel} is scheduled for {day} at {time} {tz} ({duration}h)."
+        )
         self.state_file = config.get("state_file", "net_state.json")
         
         # Try to inherit from bot timezone if not explicitly provided
@@ -291,10 +301,49 @@ class NetBot:
         except Exception as e:
             logger.error(f"[{self.name}] Failed to save state to {self.state_file_path}: {e}")
 
+    def _format_duration(self):
+        try:
+            dur_f = float(self.duration)
+            return str(int(dur_f)) if dur_f.is_integer() else f"{dur_f:g}"
+        except (ValueError, TypeError):
+            return str(self.duration)
+
+    def _format_timezone_abbr(self):
+        try:
+            tz = ZoneInfo(self.timezone)
+            return datetime.now(tz).tzname() or self.timezone
+        except Exception:
+            return "UTC"
+
+    def _format_time_12h(self):
+        raw = str(self.time or "19:00").strip()
+        parts = raw.split(":")
+        try:
+            hour = max(0, min(23, int(parts[0])))
+            minute = max(0, min(59, int(parts[1]) if len(parts) > 1 else 0))
+            suffix = "AM" if hour < 12 else "PM"
+            h12 = hour % 12 or 12
+            return f"{h12}:{minute:02d} {suffix}"
+        except (ValueError, TypeError):
+            return raw
+
+    def _build_inactive_reply(self, sender):
+        rendered = format_template(
+            self.inactive_checkin_template,
+            {
+                "sender": sender,
+                "channel": self.channel,
+                "day": self.day_of_week,
+                "time": self.time,
+                "time_12h": self._format_time_12h(),
+                "tz": self._format_timezone_abbr(),
+                "duration": self._format_duration(),
+                "keyword": self.keyword,
+            },
+        )
+        return clamp_lora_message(rendered, MAX_LORA_MSG_LEN)
+
     def _on_message(self, data):
-        if not self.is_active:
-            return
-            
         sender = data.get("sender", "unknown")
         text = data.get("text", "")
         channel = data.get("channel")
@@ -308,17 +357,31 @@ class NetBot:
             return
 
         # Fast synchronous pattern check: only proceed if checkin keyword is present
-        if self.keyword.lower() not in text.lower():
+        if not self.keyword or self.keyword.lower() not in text.lower():
             return
 
-        asyncio.create_task(self._handle_message_async(sender, text, channel))
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._handle_message_async(sender, text, channel))
+        except RuntimeError:
+            pass
 
     async def _handle_message_async(self, sender, text, channel):
         if not await self.api.matches_channel(channel, self.channel):
             return
             
         # Case-insensitive substring match
-        if self.keyword.lower() not in text.lower():
+        if not self.keyword or self.keyword.lower() not in text.lower():
+            return
+
+        if not self.is_active:
+            if hasattr(self.api, "can_send_user") and not self.api.can_send_user(sender):
+                return
+            if hasattr(self.api, "record_user_send"):
+                self.api.record_user_send(sender)
+            reply = self._build_inactive_reply(sender)
+            logger.debug(f"[{self.name}] Off-hours check-in from '{sender}'. Replying with schedule.")
+            await self._send_broadcast(reply)
             return
             
         # Unique user deduplication (case-insensitive)

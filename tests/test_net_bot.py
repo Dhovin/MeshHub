@@ -213,6 +213,64 @@ class TestNetBotModule(unittest.TestCase):
         finally:
             loop.close()
 
+    def test_inactive_checkin_replies_with_schedule(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            self.module.init(self.api, self.config)
+            self.module.is_active = False
+            self.module.channel_idx = 1
+            self.module.checkins = []
+
+            async def run_test():
+                # 1. Valid off-hours #checkin replies with schedule and leaves roster empty
+                await self.module._handle_message_async("Alice", "#checkin", 1)
+                self.assertEqual(self.module.checkins, [])
+                reply = self.conn_manager.execute.call_args[0][0][2]
+                self.assertIn("@[Alice]", reply)
+                self.assertIn("Tuesday", reply)
+                self.assertIn("19:00", reply)
+                self.assertIn("(2h)", reply)
+                self.assertLessEqual(len(reply.encode("utf-8")), 135)
+
+                # 2. Emoji sender name preserved
+                await self.module._handle_message_async("Dhovin 🛻", "#CHECKIN", 1)
+                reply_emoji = self.conn_manager.execute.call_args[0][0][2]
+                self.assertIn("@[Dhovin 🛻]", reply_emoji)
+                self.assertLessEqual(len(reply_emoji.encode("utf-8")), 135)
+                self.assertEqual(self.module.checkins, [])
+
+                # 3. Rate limit suppresses reply
+                self.conn_manager.execute.reset_mock()
+                self.api.can_send_user = MagicMock(return_value=False)
+                await self.module._handle_message_async("Alice", "#checkin", 1)
+                self.conn_manager.execute.assert_not_called()
+
+                # 4. Wrong channel produces no reply
+                self.api.can_send_user = MagicMock(return_value=True)
+                self.api.matches_channel = AsyncMock(return_value=False)
+                await self.module._handle_message_async("Bob", "#checkin", 2)
+                self.conn_manager.execute.assert_not_called()
+
+                # 5. Custom template with {time_12h}
+                self.api.matches_channel = AsyncMock(return_value=True)
+                custom_cfg = dict(self.config)
+                custom_cfg["inactive_checkin_template"] = (
+                    "@[{sender}] {channel} {keyword} opens {day} {time_12h} {tz} ({duration}h)."
+                )
+                self.module.init(self.api, custom_cfg)
+                self.module.is_active = False
+                self.module.channel_idx = 1
+                await self.module._handle_message_async("Carol", "#checkin", 1)
+                reply_custom = self.conn_manager.execute.call_args[0][0][2]
+                self.assertEqual(
+                    reply_custom,
+                    "@[Carol] #net #checkin opens Tuesday 7:00 PM UTC (2h).",
+                )
+            loop.run_until_complete(run_test())
+        finally:
+            loop.close()
+
     def test_on_net_start(self):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
